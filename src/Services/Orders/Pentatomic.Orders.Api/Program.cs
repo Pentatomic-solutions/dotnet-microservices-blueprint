@@ -12,7 +12,13 @@ builder.Services.AddHttpClient<IInventoryClient, HttpInventoryClient>(c =>
 {
     c.BaseAddress = new Uri(inventoryBaseUrl);
     c.Timeout = TimeSpan.FromSeconds(5);
-}).AddStandardResilienceHandler();
+}).AddStandardResilienceHandler(options =>
+{
+    options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(2);
+    options.TotalRequestTimeout.Timeout = TimeSpan.FromSeconds(5);
+    options.Retry.MaxRetryAttempts = 2;
+    options.CircuitBreaker.SamplingDuration = TimeSpan.FromSeconds(10);
+});
 
 builder.Services.AddScoped<OrdersService>();
 builder.Services.AddHostedService<OutboxPublisherWorker>();
@@ -35,10 +41,14 @@ app.MapPost("/api/orders", async (
     OrdersService service,
     CancellationToken ct) =>
 {
-    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) && !string.IsNullOrWhiteSpace(t) ? t.ToString() : "default";
-    var idempotencyKey = ctx.Request.Headers.TryGetValue("Idempotency-Key", out var k) ? k.ToString() : string.Empty;
+    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) ? t.ToString().Trim() : string.Empty;
+    if (string.IsNullOrWhiteSpace(tenantId))
+    {
+        return Results.Problem("Authenticated tenant identity (X-Tenant-Id from trusted Gateway/JWT) is required.", statusCode: StatusCodes.Status401Unauthorized);
+    }
+    var idempotencyKey = ctx.Request.Headers.TryGetValue("Idempotency-Key", out var k) ? k.ToString().Trim() : string.Empty;
     var correlationId = ctx.Request.Headers.TryGetValue("X-Correlation-Id", out var c) && !string.IsNullOrWhiteSpace(c)
-        ? c.ToString()
+        ? c.ToString().Trim()
         : Guid.CreateVersion7().ToString("N");
 
     var result = await service.CreateOrderAsync(request, tenantId, idempotencyKey, correlationId, ct);
@@ -59,14 +69,18 @@ app.MapPost("/api/orders", async (
 
 app.MapGet("/api/orders/{id:guid}", async (Guid id, HttpContext ctx, OrdersService service, CancellationToken ct) =>
 {
-    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) && !string.IsNullOrWhiteSpace(t) ? t.ToString() : "default";
+    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) ? t.ToString().Trim() : string.Empty;
+    if (string.IsNullOrWhiteSpace(tenantId))
+        return Results.Problem("Authenticated tenant identity is required.", statusCode: StatusCodes.Status401Unauthorized);
     var order = await service.GetByIdAsync(id, tenantId, ct);
     return order is null ? Results.NotFound() : Results.Ok(order);
 });
 
 app.MapGet("/api/orders", async ([FromQuery] Guid? cursor, [FromQuery] int limit, HttpContext ctx, OrdersService service, CancellationToken ct) =>
 {
-    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) && !string.IsNullOrWhiteSpace(t) ? t.ToString() : "default";
+    var tenantId = ctx.Request.Headers.TryGetValue("X-Tenant-Id", out var t) ? t.ToString().Trim() : string.Empty;
+    if (string.IsNullOrWhiteSpace(tenantId))
+        return Results.Problem("Authenticated tenant identity is required.", statusCode: StatusCodes.Status401Unauthorized);
     var page = await service.ListAsync(tenantId, cursor, limit <= 0 ? 20 : limit, ct);
     return Results.Ok(page);
 });

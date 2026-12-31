@@ -35,7 +35,8 @@ public static class ServiceDefaultsExtensions
             {
                 t.AddAspNetCoreInstrumentation()
                  .AddHttpClientInstrumentation()
-                 .AddSource(serviceName);
+                 .AddSource(serviceName)
+                 .AddSource("pentatomic.messaging");
                 if (!string.IsNullOrWhiteSpace(otlpEndpoint))
                 {
                     t.AddOtlpExporter(o => o.Endpoint = new Uri(otlpEndpoint));

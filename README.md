@@ -58,7 +58,21 @@ Tests run all 4 business services end-to-end against isolated in-memory SQLite d
 3. **Insufficient Stock:** Rejected before charging Payments.
 4. **Idempotency-Key:** Exact replay returns cached response; mismatched payload returns `409 Conflict`.
 5. **Duplicate Event Delivery:** Redelivering `orders.submitted.v1` never double-reserves stock.
-6. **Keyset Cursor Pagination:** Stable, non-overlapping cursor pages (`items`, `nextCursor`, `hasMore`).
+6. **Out-of-Order Failure Tombstone:** `payments.failed.v1` arriving before `orders.submitted.v1` blocks late stock reservation.
+7. **Price Version Drift Guard:** Optional `Inventory:RejectOnPriceChange=true` rejects reservations when catalog price changes after order intake.
+8. **Fail-Closed Tenant Isolation:** Missing tenant identity returns `401 Unauthorized` (zero `"default"` production fallback).
+9. **Keyset Cursor Pagination:** Stable, non-overlapping cursor pages (`items`, `nextCursor`, `hasMore`).
+
+> **Reliability Note:** Outbox + Inbox provides **effectively-once business effects** over **at-least-once** message delivery — not guaranteed exactly-once network transport. UUIDv7 gives timestamp locality for B-tree insert performance, not strict cross-node FIFO ordering.
+
+## Table Retention / TTL Cleanup
+
+Schedule periodic batched cleanup jobs so reliability tables stay bounded:
+```sql
+DELETE FROM "OutboxMessages"     WHERE "PublishedAtUtc" IS NOT NULL AND "PublishedAtUtc" < NOW() - INTERVAL '7 days';
+DELETE FROM "ProcessedMessages"  WHERE "ProcessedAtUtc" < NOW() - INTERVAL '30 days';
+DELETE FROM "IdempotencyRecords" WHERE "CreatedAtUtc"   < NOW() - INTERVAL '7 days';
+```
 
 ---
 

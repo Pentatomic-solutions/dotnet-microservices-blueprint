@@ -7,7 +7,7 @@ public abstract record IntegrationEvent
     public DateTimeOffset OccurredAtUtc { get; init; } = DateTimeOffset.UtcNow;
     public string CorrelationId { get; init; } = string.Empty;
     public string? TraceParent { get; init; }
-    public string TenantId { get; init; } = "default";
+    public string TenantId { get; init; } = string.Empty;
 }
 
 public sealed record OrderSubmittedEvent : IntegrationEvent
@@ -17,6 +17,7 @@ public sealed record OrderSubmittedEvent : IntegrationEvent
     public string Sku { get; init; } = string.Empty;
     public int Quantity { get; init; }
     public decimal UnitPrice { get; init; }
+    public int PriceVersion { get; init; } = 1;
     public decimal TotalAmount { get; init; }
 
     public OrderSubmittedEvent()

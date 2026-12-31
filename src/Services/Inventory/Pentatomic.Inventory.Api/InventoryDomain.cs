@@ -8,6 +8,7 @@ public sealed class InventoryItem
     public string Sku { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
     public decimal UnitPrice { get; set; }
+    public int PriceVersion { get; set; } = 1;
     public int AvailableQuantity { get; set; }
     public int ReservedQuantity { get; set; }
     public int RowVersion { get; set; } = 1;
@@ -23,8 +24,15 @@ public sealed class StockReservation
     public DateTimeOffset CreatedAtUtc { get; set; } = DateTimeOffset.UtcNow;
 }
 
+public sealed class InventoryOptions
+{
+    public const string SectionName = "Inventory";
+    // When true, rejects async reservations whose PriceVersion no longer matches the current catalog price
+    public bool RejectOnPriceChange { get; set; } = false;
+}
+
 public sealed record UpsertInventoryRequest(string Sku, string Name, decimal UnitPrice, int AvailableQuantity);
-public sealed record InventoryItemResponse(string Sku, string Name, decimal UnitPrice, int AvailableQuantity, int ReservedQuantity);
+public sealed record InventoryItemResponse(string Sku, string Name, decimal UnitPrice, int PriceVersion, int AvailableQuantity, int ReservedQuantity);
 
 public sealed class InventoryDbContext(DbContextOptions<InventoryDbContext> options) : DbContext(options)
 {

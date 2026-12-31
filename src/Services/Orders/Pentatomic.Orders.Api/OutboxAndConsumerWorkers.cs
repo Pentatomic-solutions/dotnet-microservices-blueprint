@@ -15,6 +15,8 @@ public sealed class OutboxPublisherWorker(IServiceScopeFactory scopeFactory, IMe
             {
                 using var scope = scopeFactory.CreateScope();
                 var db = scope.ServiceProvider.GetRequiredService<OrdersDbContext>();
+                // UUIDv7 gives timestamp locality (index-friendly), NOT strict cross-node FIFO ordering.
+                // Where strict ordering is required, add a DB sequence column or order by (CreatedAtUtc, Id).
                 var batch = await db.OutboxMessages
                     .Where(x => x.PublishedAtUtc == null)
                     .OrderBy(x => x.Id)

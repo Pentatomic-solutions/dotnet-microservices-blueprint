@@ -40,6 +40,11 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
         string correlationId,
         CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(tenantId))
+        {
+            return new OrderCreateResult(StatusCodes.Status401Unauthorized, null, "Authenticated tenant identity is required.", false);
+        }
+
         if (string.IsNullOrWhiteSpace(request.CustomerEmail) || string.IsNullOrWhiteSpace(request.Sku) || request.Quantity <= 0)
         {
             return new OrderCreateResult(StatusCodes.Status400BadRequest, null, "CustomerEmail, Sku, and positive Quantity are required.", false);
@@ -57,15 +62,10 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
 
         if (existingRecord is not null)
         {
-            if (!string.Equals(existingRecord.RequestHashSha256, payloadHash, StringComparison.Ordinal))
-            {
-                return new OrderCreateResult(StatusCodes.Status409Conflict, null, "Idempotency-Key reused with a different request payload.", false);
-            }
-            var cached = JsonSerializer.Deserialize<OrderResponse>(existingRecord.ResponseJson, JsonDefaults.Options);
-            return new OrderCreateResult(existingRecord.StatusCode, cached, null, true);
+            return ResolveExistingIdempotencyRecord(existingRecord, payloadHash);
         }
 
-        // Synchronous read check to verify SKU exists & capture authoritative unit price
+        // Synchronous read check to verify SKU exists & capture authoritative unit price + version snapshot
         var item = await inventoryClient.GetItemAsync(request.Sku, ct);
         if (item is null)
         {
@@ -80,6 +80,7 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
             Sku = item.Sku,
             Quantity = request.Quantity,
             UnitPrice = item.UnitPrice,
+            PriceVersion = item.PriceVersion,
             TotalAmount = Math.Round(item.UnitPrice * request.Quantity, 2, MidpointRounding.ToEven),
             Status = OrderStatus.Pending,
             CorrelationId = correlationId
@@ -94,6 +95,7 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
             Sku = order.Sku,
             Quantity = order.Quantity,
             UnitPrice = order.UnitPrice,
+            PriceVersion = order.PriceVersion,
             TotalAmount = order.TotalAmount,
             CorrelationId = correlationId,
             TraceParent = traceParent
@@ -110,15 +112,42 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
             ResponseJson = JsonSerializer.Serialize(response, JsonDefaults.Options)
         };
 
-        // Atomic write: Order + Outbox event + Idempotency record in a single database transaction
+        // Atomic write: Order + Outbox event + Idempotency record in a single local transaction
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         db.Orders.Add(order);
         db.OutboxMessages.Add(outbox);
         db.IdempotencyRecords.Add(idemRecord);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+            return new OrderCreateResult(StatusCodes.Status202Accepted, response, null, false);
+        }
+        catch (DbUpdateException)
+        {
+            // Race condition: two concurrent requests passed AsNoTracking() and collided on (TenantId, Key) PK
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
 
-        return new OrderCreateResult(StatusCodes.Status202Accepted, response, null, false);
+            var winner = await db.IdempotencyRecords
+                .AsNoTracking()
+                .FirstOrDefaultAsync(x => x.TenantId == tenantId && x.Key == idempotencyKey, ct);
+            if (winner is not null)
+            {
+                return ResolveExistingIdempotencyRecord(winner, payloadHash);
+            }
+            throw;
+        }
+    }
+
+    private static OrderCreateResult ResolveExistingIdempotencyRecord(IdempotencyRecord record, string payloadHash)
+    {
+        if (!string.Equals(record.RequestHashSha256, payloadHash, StringComparison.Ordinal))
+        {
+            return new OrderCreateResult(StatusCodes.Status409Conflict, null, "Idempotency-Key reused with a different request payload.", false);
+        }
+        var cached = JsonSerializer.Deserialize<OrderResponse>(record.ResponseJson, JsonDefaults.Options);
+        return new OrderCreateResult(record.StatusCode, cached, null, true);
     }
 
     public async Task<OrderResponse?> GetByIdAsync(Guid id, string tenantId, CancellationToken ct)
@@ -181,6 +210,7 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
         var alreadyProcessed = await db.ProcessedMessages.AnyAsync(x => x.EventId == eventId && x.ConsumerName == ConsumerName, ct);
         if (alreadyProcessed) return;
 
+        // Guard terminal states: only Pending orders may transition to Confirmed or Rejected
         var order = await db.Orders.FirstOrDefaultAsync(x => x.Id == orderId, ct);
         if (order is not null && order.Status == OrderStatus.Pending)
         {
@@ -190,12 +220,21 @@ public sealed class OrdersService(OrdersDbContext db, IInventoryClient inventory
         }
 
         db.ProcessedMessages.Add(new ProcessedMessage { EventId = eventId, ConsumerName = ConsumerName });
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (DbUpdateException)
+        {
+            // Duplicate (EventId, ConsumerName) race under READ COMMITTED: treat as safe idempotent no-op
+            await tx.RollbackAsync(ct);
+            db.ChangeTracker.Clear();
+        }
     }
 
     private static OrderResponse ToResponse(Order o) =>
-        new(o.Id, o.CustomerEmail, o.Sku, o.Quantity, o.UnitPrice, o.TotalAmount, o.Status.ToString(), o.FailureReason, o.CreatedAtUtc);
+        new(o.Id, o.CustomerEmail, o.Sku, o.Quantity, o.UnitPrice, o.PriceVersion, o.TotalAmount, o.Status.ToString(), o.FailureReason, o.CreatedAtUtc);
 
     private static string ComputeSha256(string input) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(input)));

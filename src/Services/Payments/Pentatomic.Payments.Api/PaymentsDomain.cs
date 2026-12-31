@@ -13,7 +13,7 @@ public sealed class Payment
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
     public Guid OrderId { get; set; }
-    public string TenantId { get; set; } = "default";
+    public string TenantId { get; set; } = string.Empty;
     public decimal Amount { get; set; }
     public PaymentStatus Status { get; set; }
     public string? DeclineReason { get; set; }

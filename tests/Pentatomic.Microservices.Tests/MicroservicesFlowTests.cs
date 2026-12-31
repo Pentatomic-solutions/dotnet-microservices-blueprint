@@ -19,7 +19,7 @@ public sealed class MicroservicesFlowTests
         public async Task<InventoryLookupResponse?> GetItemAsync(string sku, CancellationToken ct)
         {
             var item = await inventoryService.GetBySkuAsync(sku, ct);
-            return item is null ? null : new InventoryLookupResponse(item.Sku, item.UnitPrice, item.AvailableQuantity);
+            return item is null ? null : new InventoryLookupResponse(item.Sku, item.UnitPrice, item.PriceVersion, item.AvailableQuantity);
         }
     }
 
@@ -56,13 +56,13 @@ public sealed class MicroservicesFlowTests
         return pending.Count;
     }
 
-    private async Task<(OrdersDbContext OrdersDb, OrdersService Orders, InventoryDbContext InvDb, InventoryService Inv, PaymentsDbContext PayDb, PaymentsService Pay, CapturingNotificationSink Sink, InMemoryMessageBus Bus, IDisposable Cleanup)> BuildClusterAsync(decimal maxAutoApprove = 5000m)
+    private async Task<(OrdersDbContext OrdersDb, OrdersService Orders, InventoryDbContext InvDb, InventoryService Inv, PaymentsDbContext PayDb, PaymentsService Pay, CapturingNotificationSink Sink, InMemoryMessageBus Bus, IDisposable Cleanup)> BuildClusterAsync(decimal maxAutoApprove = 5000m, bool rejectOnPriceChange = false)
     {
         var (oc, ordersDb) = CreateDb<OrdersDbContext>(o => new OrdersDbContext(o));
         var (ic, invDb) = CreateDb<InventoryDbContext>(o => new InventoryDbContext(o));
         var (pc, payDb) = CreateDb<PaymentsDbContext>(o => new PaymentsDbContext(o));
 
-        var inv = new InventoryService(invDb);
+        var inv = new InventoryService(invDb, Options.Create(new InventoryOptions { RejectOnPriceChange = rejectOnPriceChange }));
         var pay = new PaymentsService(payDb, Options.Create(new PaymentsOptions { MaxAutoApproveAmount = maxAutoApprove }));
         var orders = new OrdersService(ordersDb, new StubInventoryClient(inv));
         var sink = new CapturingNotificationSink();
@@ -175,21 +175,89 @@ public sealed class MicroservicesFlowTests
         var evt = new OrderSubmittedEvent
         {
             OrderId = Guid.CreateVersion7(),
+            TenantId = "tenant-a",
             CustomerEmail = "dup@acme.io",
             Sku = "CLOUD-GATEWAY-PRO",
             Quantity = 2,
             UnitPrice = 149m,
+            PriceVersion = 1,
             TotalAmount = 298m,
             CorrelationId = "dup-corr"
         };
         var env = new MessageEnvelope(evt.EventType, System.Text.Json.JsonSerializer.Serialize(evt, JsonDefaults.Options), evt.CorrelationId, null);
 
         await c.Inv.HandleEventAsync(env, CancellationToken.None);
-        await c.Inv.HandleEventAsync(env, CancellationToken.None); // exact duplicate delivery
+        await c.Inv.HandleEventAsync(env, CancellationToken.None);
 
         var stock = await c.Inv.GetBySkuAsync("CLOUD-GATEWAY-PRO", CancellationToken.None);
         Assert.Equal(8, stock!.AvailableQuantity);
         Assert.Equal(2, stock.ReservedQuantity);
+    }
+
+    [Fact]
+    public async Task OutOfOrderPaymentFailed_WritesTombstoneAndBlocksLateReservation()
+    {
+        var c = await BuildClusterAsync();
+        using var _ = c.Cleanup;
+
+        var orderId = Guid.CreateVersion7();
+        var fail = new PaymentFailedEvent
+        {
+            OrderId = orderId,
+            TenantId = "tenant-a",
+            CustomerEmail = "race@acme.io",
+            Sku = "CLOUD-GATEWAY-PRO",
+            Quantity = 3,
+            Reason = "Declined before reservation arrived",
+            CorrelationId = "ooo-1"
+        };
+        var submit = new OrderSubmittedEvent
+        {
+            OrderId = orderId,
+            TenantId = "tenant-a",
+            CustomerEmail = "race@acme.io",
+            Sku = "CLOUD-GATEWAY-PRO",
+            Quantity = 3,
+            UnitPrice = 149m,
+            PriceVersion = 1,
+            TotalAmount = 447m,
+            CorrelationId = "ooo-1"
+        };
+
+        await c.Inv.HandleEventAsync(new MessageEnvelope(fail.EventType, System.Text.Json.JsonSerializer.Serialize(fail, JsonDefaults.Options), "ooo-1", null), CancellationToken.None);
+        await c.Inv.HandleEventAsync(new MessageEnvelope(submit.EventType, System.Text.Json.JsonSerializer.Serialize(submit, JsonDefaults.Options), "ooo-1", null), CancellationToken.None);
+
+        var stock = await c.Inv.GetBySkuAsync("CLOUD-GATEWAY-PRO", CancellationToken.None);
+        Assert.Equal(10, stock!.AvailableQuantity);
+        Assert.Equal(0, stock.ReservedQuantity);
+    }
+
+    [Fact]
+    public async Task PriceVersionDrift_RejectsReservationWhenConfigured()
+    {
+        var c = await BuildClusterAsync(rejectOnPriceChange: true);
+        using var _ = c.Cleanup;
+
+        var res = await c.Orders.CreateOrderAsync(new CreateOrderRequest("buyer@acme.io", "CLOUD-GATEWAY-PRO", 1), "tenant-a", "price-drift-1", "pd-1", CancellationToken.None);
+        // Simulate catalog price bump before async Inventory consumer runs
+        await c.Inv.UpsertItemAsync(new UpsertInventoryRequest("CLOUD-GATEWAY-PRO", "Cloud Gateway License", 199m, 10), CancellationToken.None);
+
+        await DrainOutboxAsync(c.OrdersDb, c.OrdersDb.OutboxMessages, c.Bus, CancellationToken.None);
+        await DrainOutboxAsync(c.InvDb, c.InvDb.OutboxMessages, c.Bus, CancellationToken.None);
+
+        var finalOrder = await c.Orders.GetByIdAsync(res.Order!.Id, "tenant-a", CancellationToken.None);
+        Assert.Equal("Rejected", finalOrder!.Status);
+        Assert.Contains("Price changed", finalOrder.FailureReason);
+    }
+
+    [Fact]
+    public async Task MissingTenantId_ReturnsUnauthorized()
+    {
+        var c = await BuildClusterAsync();
+        using var _ = c.Cleanup;
+
+        var res = await c.Orders.CreateOrderAsync(new CreateOrderRequest("no-tenant@acme.io", "CLOUD-GATEWAY-PRO", 1), "", "no-t-1", "nt-1", CancellationToken.None);
+        Assert.Equal(401, res.StatusCode);
     }
 
     [Fact]

@@ -67,6 +67,7 @@ services:
       - "8080:8080"
     environment:
       OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+      Gateway__AllowTenantHeaderForLocalDev: "true"
     depends_on:
       - orders-api
       - inventory-api

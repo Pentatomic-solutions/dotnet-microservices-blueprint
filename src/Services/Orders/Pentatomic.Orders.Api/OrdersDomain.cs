@@ -13,11 +13,12 @@ public enum OrderStatus
 public sealed class Order
 {
     public Guid Id { get; set; } = Guid.CreateVersion7();
-    public string TenantId { get; set; } = "default";
+    public string TenantId { get; set; } = string.Empty;
     public string CustomerEmail { get; set; } = string.Empty;
     public string Sku { get; set; } = string.Empty;
     public int Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public int PriceVersion { get; set; } = 1;
     public decimal TotalAmount { get; set; }
     public OrderStatus Status { get; set; } = OrderStatus.Pending;
     public string? FailureReason { get; set; }
@@ -34,12 +35,13 @@ public sealed record OrderResponse(
     string Sku,
     int Quantity,
     decimal UnitPrice,
+    int PriceVersion,
     decimal TotalAmount,
     string Status,
     string? FailureReason,
     DateTimeOffset CreatedAtUtc);
 
-public sealed record InventoryLookupResponse(string Sku, decimal UnitPrice, int AvailableQuantity);
+public sealed record InventoryLookupResponse(string Sku, decimal UnitPrice, int PriceVersion, int AvailableQuantity);
 
 public sealed class OrdersDbContext(DbContextOptions<OrdersDbContext> options) : DbContext(options)
 {
