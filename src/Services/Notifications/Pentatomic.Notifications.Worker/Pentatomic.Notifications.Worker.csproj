@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <ItemGroup>
+    <ProjectReference Include="..\..\..\BuildingBlocks\Pentatomic.BuildingBlocks\Pentatomic.BuildingBlocks.csproj" />
+  </ItemGroup>
+</Project>

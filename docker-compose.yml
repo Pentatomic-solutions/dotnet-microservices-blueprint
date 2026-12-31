@@ -1,0 +1,138 @@
+services:
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: pentatomic
+      RABBITMQ_DEFAULT_PASS: pentatomic_dev
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  jaeger:
+    image: jaegertracing/all-in-one:latest
+    ports:
+      - "16686:16686"
+      - "4317:4317"
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+
+  orders-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: orders_db
+      POSTGRES_USER: orders_user
+      POSTGRES_PASSWORD: orders_dev_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U orders_user -d orders_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  inventory-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: inventory_db
+      POSTGRES_USER: inventory_user
+      POSTGRES_PASSWORD: inventory_dev_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U inventory_user -d inventory_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  payments-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: payments_db
+      POSTGRES_USER: payments_user
+      POSTGRES_PASSWORD: payments_dev_password
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U payments_user -d payments_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  gateway:
+    build:
+      context: .
+      args:
+        PROJECT_PATH: src/Gateway/Pentatomic.Gateway/Pentatomic.Gateway.csproj
+        ASSEMBLY_NAME: Pentatomic.Gateway
+    ports:
+      - "8080:8080"
+    environment:
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+    depends_on:
+      - orders-api
+      - inventory-api
+      - payments-api
+
+  orders-api:
+    build:
+      context: .
+      args:
+        PROJECT_PATH: src/Services/Orders/Pentatomic.Orders.Api/Pentatomic.Orders.Api.csproj
+        ASSEMBLY_NAME: Pentatomic.Orders.Api
+    environment:
+      ConnectionStrings__DefaultConnection: Host=orders-db;Database=orders_db;Username=orders_user;Password=orders_dev_password
+      Services__InventoryBaseUrl: http://inventory-api:8080
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: pentatomic
+      RabbitMq__Password: pentatomic_dev
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+    depends_on:
+      orders-db: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      inventory-api: { condition: service_started }
+
+  inventory-api:
+    build:
+      context: .
+      args:
+        PROJECT_PATH: src/Services/Inventory/Pentatomic.Inventory.Api/Pentatomic.Inventory.Api.csproj
+        ASSEMBLY_NAME: Pentatomic.Inventory.Api
+    environment:
+      ConnectionStrings__DefaultConnection: Host=inventory-db;Database=inventory_db;Username=inventory_user;Password=inventory_dev_password
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: pentatomic
+      RabbitMq__Password: pentatomic_dev
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+    depends_on:
+      inventory-db: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  payments-api:
+    build:
+      context: .
+      args:
+        PROJECT_PATH: src/Services/Payments/Pentatomic.Payments.Api/Pentatomic.Payments.Api.csproj
+        ASSEMBLY_NAME: Pentatomic.Payments.Api
+    environment:
+      ConnectionStrings__DefaultConnection: Host=payments-db;Database=payments_db;Username=payments_user;Password=payments_dev_password
+      Payments__MaxAutoApproveAmount: "5000.00"
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: pentatomic
+      RabbitMq__Password: pentatomic_dev
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+    depends_on:
+      payments-db: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+
+  notifications-worker:
+    build:
+      context: .
+      args:
+        PROJECT_PATH: src/Services/Notifications/Pentatomic.Notifications.Worker/Pentatomic.Notifications.Worker.csproj
+        ASSEMBLY_NAME: Pentatomic.Notifications.Worker
+    environment:
+      RabbitMq__HostName: rabbitmq
+      RabbitMq__UserName: pentatomic
+      RabbitMq__Password: pentatomic_dev
+      OpenTelemetry__OtlpEndpoint: http://jaeger:4317
+    depends_on:
+      rabbitmq: { condition: service_healthy }
