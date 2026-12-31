@@ -39,7 +39,7 @@ public sealed class ProcessedMessage
 public sealed class IdempotencyRecord
 {
     public string Key { get; set; } = string.Empty;
-    public string TenantId { get; set; } = "default";
+    public string TenantId { get; set; } = string.Empty;
     public string RequestHashSha256 { get; set; } = string.Empty;
     public int StatusCode { get; set; }
     public string ResponseJson { get; set; } = string.Empty;
@@ -64,7 +64,8 @@ public static class ReliabilityModelExtensions
             b.Property(x => x.EventType).HasMaxLength(128).IsRequired();
             b.Property(x => x.CorrelationId).HasMaxLength(128);
             b.Property(x => x.TraceParent).HasMaxLength(256);
-            b.HasIndex(x => new { x.PublishedAtUtc, x.CreatedAtUtc });
+            // Partial index keeps the hot unpublished polling set tiny on PostgreSQL and SQLite
+            b.HasIndex(x => x.Id).HasFilter("\"PublishedAtUtc\" IS NULL");
         });
 
         modelBuilder.Entity<ProcessedMessage>(b =>

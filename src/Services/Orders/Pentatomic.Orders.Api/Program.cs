@@ -11,7 +11,8 @@ var inventoryBaseUrl = builder.Configuration["Services:InventoryBaseUrl"] ?? "ht
 builder.Services.AddHttpClient<IInventoryClient, HttpInventoryClient>(c =>
 {
     c.BaseAddress = new Uri(inventoryBaseUrl);
-    c.Timeout = TimeSpan.FromSeconds(5);
+    // Let Polly's TotalRequestTimeout own the timeout cleanly instead of racing HttpClient.Timeout
+    c.Timeout = Timeout.InfiniteTimeSpan;
 }).AddStandardResilienceHandler(options =>
 {
     options.AttemptTimeout.Timeout = TimeSpan.FromSeconds(2);

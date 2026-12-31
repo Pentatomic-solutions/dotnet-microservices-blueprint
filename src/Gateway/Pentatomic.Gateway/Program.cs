@@ -22,8 +22,7 @@ builder.Services.AddRateLimiter(options =>
         {
             Window = TimeSpan.FromSeconds(10),
             PermitLimit = 100,
-            QueueLimit = 0,
-            QueueProcessingOrder = QueueProcessingOrder.OldestFirst
+            QueueLimit = 0
         });
     });
 });
